@@ -1,0 +1,7 @@
+node_modules/
+dist/
+upstream/
+.DS_Store
+*.deb
+*.rpm
+*.pkg.tar.zst

@@ -1,0 +1,52 @@
+id: com.deepseek.harness
+runtime: org.freedesktop.Platform
+runtime-version: '25.08'
+sdk: org.freedesktop.Sdk
+base: org.electronjs.Electron2.BaseApp
+base-version: '25.08'
+command: deepseek-harness
+separate-locales: false
+build-options:
+  strip: false
+  no-debuginfo: true
+finish-args:
+  - --share=ipc
+  - --share=network
+  - --socket=x11
+  - --socket=wayland
+  - --socket=pulseaudio
+  - --device=dri
+  - --filesystem=host
+  - --talk-name=org.freedesktop.Notifications
+  - --talk-name=org.freedesktop.secrets
+  - --talk-name=org.freedesktop.Flatpak
+  - --env=XCURSOR_PATH=/run/host/user-share/icons:/run/host/share/icons
+
+modules:
+  - name: deepseek-harness
+    buildsystem: simple
+    build-commands:
+      - mkdir -p /app/lib/deepseek-harness /app/bin /app/share/applications /app/share/icons/hicolor/512x512/apps /app/share/icons/hicolor/scalable/apps /app/share/metainfo
+      - cp -a unpacked/. /app/lib/deepseek-harness/
+      - install -Dm755 deepseek-harness-flatpak.sh /app/bin/deepseek-harness
+      - ln -sf /app/lib/deepseek-harness/resources/runtime/cli/bin/dsh /app/bin/deepseek-harness-cli
+      - install -Dm644 com.deepseek.harness.desktop /app/share/applications/com.deepseek.harness.desktop
+      - install -Dm644 icon.png /app/share/icons/hicolor/512x512/apps/com.deepseek.harness.png
+      - install -Dm644 icon.svg /app/share/icons/hicolor/scalable/apps/com.deepseek.harness.svg
+      - install -Dm644 com.deepseek.harness.metainfo.xml /app/share/metainfo/com.deepseek.harness.metainfo.xml
+    sources:
+      - type: dir
+        path: "${UNPACKED_DIR}"
+        dest: unpacked
+      - type: file
+        path: "${FLATPAK_STAGING_DIR}/deepseek-harness-flatpak.sh"
+      - type: file
+        path: "${FLATPAK_STAGING_DIR}/com.deepseek.harness.desktop"
+      - type: file
+        path: "${FLATPAK_STAGING_DIR}/com.deepseek.harness.metainfo.xml"
+      - type: file
+        path: "${ICON_PNG}"
+        dest-filename: icon.png
+      - type: file
+        path: "${ICON_SVG}"
+        dest-filename: icon.svg

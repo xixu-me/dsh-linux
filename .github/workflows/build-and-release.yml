@@ -1,0 +1,681 @@
+name: Build & Release Linux Desktop
+
+on:
+  workflow_dispatch:
+    inputs:
+      upstream_ref:
+        description: 'Upstream tag, branch, or commit SHA in deepseek-ai/deepseek-harness (default: latest release tag)'
+        type: string
+        default: 'latest'
+        required: true
+      publish_release:
+        description: 'Publish artifacts, GPG-signed distro repos, and GitHub Pages'
+        type: boolean
+        default: true
+        required: true
+      prerelease:
+        description: 'Mark GitHub Release as Pre-release (false sets Latest so APT/Pacman /releases/latest/download works)'
+        type: choice
+        options: ['false', 'true', 'auto']
+        default: 'false'
+        required: true
+      pkg_release:
+        description: 'Downstream package revision number (1 -> upstream tag; >1 -> <tag>-r<N> for immutable rebuilds)'
+        type: string
+        default: '1'
+        required: true
+      reuse_existing_packages:
+        description: 'Skip Electron build and regenerate signed repo metadata/Pages from verified existing Release packages'
+        type: boolean
+        default: false
+        required: true
+  workflow_call:
+    inputs:
+      upstream_ref:
+        type: string
+        required: true
+      publish_release:
+        type: boolean
+        default: true
+        required: false
+      prerelease:
+        type: string
+        default: 'false'
+        required: false
+      pkg_release:
+        type: string
+        default: '1'
+        required: false
+    secrets:
+      GPG_PRIVATE_KEY:
+        required: true
+      GPG_PASSPHRASE:
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-and-release-${{ inputs.upstream_ref || 'latest' }}-r${{ inputs.pkg_release || '1' }}
+  cancel-in-progress: false
+
+env:
+  UPSTREAM_REPO: deepseek-ai/deepseek-harness
+  NODE_VERSION: '24.22.3'
+  DSH_TELEMETRY_DISABLED: '1'
+
+jobs:
+  resolve:
+    name: Resolve upstream ref
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      upstream_ref: ${{ steps.resolve.outputs.upstream_ref }}
+      upstream_rev: ${{ steps.resolve.outputs.upstream_rev }}
+      source_date_epoch: ${{ steps.resolve.outputs.source_date_epoch }}
+      version: ${{ steps.resolve.outputs.version }}
+      release_tag: ${{ steps.resolve.outputs.release_tag }}
+      is_prerelease: ${{ steps.resolve.outputs.is_prerelease }}
+    steps:
+      - name: Resolve upstream reference, commit timestamp, and immutable release tag
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_REF: ${{ inputs.upstream_ref }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+          INPUT_PKG_RELEASE: ${{ inputs.pkg_release || '1' }}
+          INPUT_PUBLISH: ${{ inputs.publish_release }}
+          INPUT_REUSE: ${{ inputs.reuse_existing_packages || false }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$INPUT_PKG_RELEASE" =~ ^[1-9][0-9]*$ ]]; then
+            echo "ERROR: pkg_release must be a positive integer, got: ${INPUT_PKG_RELEASE}" >&2
+            exit 1
+          fi
+
+          REF="$INPUT_REF"
+          if [ -z "$REF" ] || [ "$REF" = "latest" ]; then
+            REF=$(gh api "repos/${UPSTREAM_REPO}/releases?per_page=20" \
+              --jq '[.[] | select(.draft == false and (.tag_name | startswith("dsh-v")))][0].tag_name')
+            if [ -z "$REF" ] || [ "$REF" = "null" ]; then
+              echo "Failed to resolve latest dsh-v* release from ${UPSTREAM_REPO}" >&2
+              exit 1
+            fi
+          fi
+
+          if ! [[ "$REF" =~ ^[0-9A-Za-z][0-9A-Za-z._/-]*$ ]] || [[ "$REF" == *".."* ]]; then
+            echo "ERROR: Invalid upstream ref format: ${REF}" >&2
+            exit 1
+          fi
+
+          COMMIT_JSON=$(gh api "repos/${UPSTREAM_REPO}/commits/${REF}")
+          SHA=$(jq -r '.sha' <<<"$COMMIT_JSON")
+          if ! [[ "$SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "ERROR: Resolved commit is not a valid 40-char SHA: ${SHA}" >&2
+            exit 1
+          fi
+          COMMIT_DATE=$(jq -r '.commit.committer.date' <<<"$COMMIT_JSON")
+          SOURCE_DATE_EPOCH=$(date -u -d "$COMMIT_DATE" +%s)
+          if ! [[ "$SOURCE_DATE_EPOCH" =~ ^[0-9]+$ ]]; then
+            echo "ERROR: Invalid commit timestamp: ${COMMIT_DATE}" >&2
+            exit 1
+          fi
+          VERSION=$(gh api "repos/${UPSTREAM_REPO}/contents/apps/desktop/package.json?ref=${SHA}" \
+            --jq '.content' | base64 -d | node -e "const d = JSON.parse(require('fs').readFileSync(0, 'utf8')); console.log(d.version)")
+
+          if [[ "$REF" == dsh-v* ]]; then
+            BASE_TAG="$REF"
+          else
+            BASE_TAG="dsh-v${VERSION}-${SHA:0:7}"
+          fi
+
+          if [ "$INPUT_PKG_RELEASE" = "1" ]; then
+            RELEASE_TAG="$BASE_TAG"
+          else
+            RELEASE_TAG="${BASE_TAG}-r${INPUT_PKG_RELEASE}"
+          fi
+
+          # Enforce release immutability: fresh builds must never overwrite an existing published tag
+          if [ "$INPUT_PUBLISH" = "true" ] && [ "$INPUT_REUSE" != "true" ]; then
+            if gh release view "$RELEASE_TAG" -R "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+              echo "ERROR: Release tag ${RELEASE_TAG} already exists! Refusing to overwrite immutable release binaries." >&2
+              echo "Increment pkg_release (e.g. pkg_release=$((INPUT_PKG_RELEASE + 1))) to publish a new downstream revision." >&2
+              exit 1
+            fi
+          fi
+
+          if [ "$INPUT_PRERELEASE" = "true" ] || [ "$INPUT_PRERELEASE" = "false" ]; then
+            IS_PRERELEASE="$INPUT_PRERELEASE"
+          elif [[ "$VERSION" == *-* ]]; then
+            IS_PRERELEASE="true"
+          else
+            IS_PRERELEASE="false"
+          fi
+
+          {
+            echo "upstream_ref=${REF}"
+            echo "upstream_rev=${SHA}"
+            echo "source_date_epoch=${SOURCE_DATE_EPOCH}"
+            echo "version=${VERSION}"
+            echo "release_tag=${RELEASE_TAG}"
+            echo "is_prerelease=${IS_PRERELEASE}"
+          } >> "$GITHUB_OUTPUT"
+
+          echo "Resolved ${UPSTREAM_REPO}@${REF} (${SHA}, epoch=${SOURCE_DATE_EPOCH}) -> version=${VERSION}, tag=${RELEASE_TAG}, prerelease=${IS_PRERELEASE}"
+
+  build:
+    name: Build Linux (${{ matrix.arch }})
+    needs: resolve
+    if: ${{ !inputs.reuse_existing_packages }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: ubuntu-24.04
+            gnu_arch: x86_64
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            gnu_arch: aarch64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    steps:
+      - name: Checkout packaging repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Checkout upstream deepseek-harness
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ env.UPSTREAM_REPO }}
+          ref: ${{ needs.resolve.outputs.upstream_rev }}
+          path: upstream
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: upstream/package.json
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Install system build, runtime, Flatpak & Xvfb tools
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            python3 \
+            python3-pil \
+            pkg-config \
+            zstd \
+            rpm \
+            flatpak \
+            flatpak-builder \
+            librsvg2-common \
+            xvfb \
+            xauth \
+            libgtk-3-0t64 \
+            libnotify4 \
+            libnss3 \
+            libxss1 \
+            libxtst6 \
+            libatspi2.0-0t64 \
+            libsecret-1-0 \
+            libasound2t64 \
+            libgbm1 \
+            libdrm2 \
+            libx11-xcb1 \
+            libxcomposite1 \
+            libxdamage1 \
+            libxfixes3 \
+            libxrandr2 \
+            libcups2t64 \
+            libpango-1.0-0 \
+            libcairo2 \
+            libfontconfig1 \
+            libfreetype6 \
+            fonts-dejavu-core
+
+      - name: Install SHA-256 verified packaging tools (nfpm, appimagetool, syft)
+        env:
+          TARGET_ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          TOOL_BIN="${RUNNER_TEMP}/dsh-tools/bin"
+          node scripts/fetch-tool.mjs nfpm "$TARGET_ARCH" "$TOOL_BIN"
+          node scripts/fetch-tool.mjs appimagetool "$TARGET_ARCH" "$TOOL_BIN"
+          node scripts/fetch-tool.mjs syft "$TARGET_ARCH" "$TOOL_BIN"
+          echo "$TOOL_BIN" >> "$GITHUB_PATH"
+          "$TOOL_BIN/nfpm" --version
+          "$TOOL_BIN/appimagetool" --appimage-extract-and-run --version
+          "$TOOL_BIN/syft" version
+
+      - name: Apply Linux packaging patches
+        run: node scripts/apply-linux-patches.mjs upstream
+
+      - name: Install upstream dependencies
+        working-directory: upstream
+        run: pnpm install --frozen-lockfile
+
+      - name: Build & smoke-test Linux desktop app (${{ matrix.arch }})
+        working-directory: upstream
+        env:
+          TARGET_ARCH: ${{ matrix.arch }}
+          SOURCE_DATE_EPOCH: ${{ needs.resolve.outputs.source_date_epoch }}
+        run: pnpm --filter @deepseek-ai/dsh-desktop run package -- "linux-${TARGET_ARCH}" --unsigned --dir
+
+      - name: Free intermediate build space before multi-format packaging
+        env:
+          TARGET_ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          rm -rf \
+            upstream/node_modules \
+            upstream/apps/desktop/.desktop-build/downloads \
+            upstream/apps/desktop/.desktop-build/pnpm-store \
+            "upstream/apps/desktop/.desktop-build/targets/linux-${TARGET_ARCH}/dsh" \
+            "upstream/apps/desktop/.desktop-build/targets/linux-${TARGET_ARCH}/dsh-pnpm" \
+            "upstream/apps/desktop/.desktop-build/targets/linux-${TARGET_ARCH}/electron" \
+            "upstream/apps/desktop/.desktop-build/targets/linux-${TARGET_ARCH}/packed" \
+            "upstream/apps/desktop/.desktop-build/targets/linux-${TARGET_ARCH}/package-set" \
+            "upstream/apps/desktop/.desktop-build/targets/linux-${TARGET_ARCH}/runtime"
+          df -h .
+
+      - name: Install Flatpak runtime and Electron BaseApp (25.08)
+        env:
+          GNU_ARCH: ${{ matrix.gnu_arch }}
+        run: |
+          set -euo pipefail
+          flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
+          flatpak install --user -y --noninteractive --arch="${GNU_ARCH}" flathub \
+            org.freedesktop.Platform//25.08 \
+            org.freedesktop.Sdk//25.08 \
+            org.electronjs.Electron2.BaseApp//25.08
+
+      - name: Package .deb, .rpm, .pkg.tar.zst, .tar.gz, .AppImage, .flatpak & SPDX SBOM
+        env:
+          TARGET_ARCH: ${{ matrix.arch }}
+          PKG_RELEASE: ${{ inputs.pkg_release || '1' }}
+          SOURCE_DATE_EPOCH: ${{ needs.resolve.outputs.source_date_epoch }}
+        run: |
+          node scripts/package-linux.mjs \
+            --upstream upstream \
+            --arch "$TARGET_ARCH" \
+            --out "dist/${TARGET_ARCH}" \
+            --release "$PKG_RELEASE" \
+            --source-date-epoch "$SOURCE_DATE_EPOCH" \
+            --formats deb,rpm,archlinux,targz,appimage,flatpak,sbom
+
+      - name: Verify generated packages (real install, multi-distro, Xvfb GUI & CLI tests)
+        env:
+          TARGET_ARCH: ${{ matrix.arch }}
+          APP_VERSION: ${{ needs.resolve.outputs.version }}
+        run: bash scripts/verify-packages.sh "dist/${TARGET_ARCH}" "$TARGET_ARCH" "$APP_VERSION"
+
+      - name: Upload Linux packages & SBOM (${{ matrix.arch }})
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-packages-${{ matrix.arch }}
+          path: |
+            dist/${{ matrix.arch }}/*.deb
+            dist/${{ matrix.arch }}/*.rpm
+            dist/${{ matrix.arch }}/*.pkg.tar.zst
+            dist/${{ matrix.arch }}/*.tar.gz
+            dist/${{ matrix.arch }}/*.AppImage
+            dist/${{ matrix.arch }}/*.flatpak
+            dist/${{ matrix.arch }}/*.spdx.json
+          if-no-files-found: error
+          retention-days: 1
+
+  release:
+    name: Sign, Attest, Generate Repos & Publish Release
+    needs: [resolve, build]
+    if: ${{ !cancelled() && inputs.publish_release && (needs.build.result == 'success' || (inputs.reuse_existing_packages && needs.build.result == 'skipped')) }}
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: write
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Checkout packaging repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Install repository metadata & RPM signing tools
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends dpkg-dev apt-utils createrepo-c gnupg rpm
+
+      - name: Download x64 packages (from build job)
+        if: ${{ !inputs.reuse_existing_packages }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux-packages-x64
+          path: release-assets
+
+      - name: Download arm64 packages (from build job)
+        if: ${{ !inputs.reuse_existing_packages }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux-packages-arm64
+          path: release-assets
+
+      - name: Download & verify existing packages (from GitHub Release)
+        if: ${{ inputs.reuse_existing_packages }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.resolve.outputs.release_tag }}
+        run: |
+          set -euo pipefail
+          mkdir -p release-assets
+          gh release download "$TAG" \
+            -R "${GITHUB_REPOSITORY}" \
+            -D release-assets \
+            --pattern "*.deb" \
+            --pattern "*.rpm" \
+            --pattern "*.pkg.tar.zst" \
+            --pattern "*.tar.gz" \
+            --pattern "*.AppImage" \
+            --pattern "*.flatpak" \
+            --pattern "*.spdx.json" \
+            --pattern "SHA256SUMS.txt"
+
+          echo "=== Verifying SHA256SUMS.txt of existing release artifacts ==="
+          (cd release-assets && sha256sum -c SHA256SUMS.txt)
+
+          echo "=== Verifying SLSA Build Provenance Attestations of existing binaries ==="
+          shopt -s nullglob
+          for f in release-assets/*.deb release-assets/*.rpm release-assets/*.pkg.tar.zst release-assets/*.tar.gz release-assets/*.AppImage release-assets/*.flatpak; do
+            gh attestation verify "$f" -R "${GITHUB_REPOSITORY}"
+          done
+
+      - name: Import mandatory GPG release signing key
+        id: gpg
+        env:
+          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "${GPG_PRIVATE_KEY:-}" ]; then
+            echo "ERROR: GPG_PRIVATE_KEY secret is required for signed repository publishing." >&2
+            exit 1
+          fi
+          printf '%s' "$GPG_PRIVATE_KEY" | gpg --batch --import
+          KEY_ID=$(gpg --list-secret-keys --with-colons | awk -F: '$1 == "fpr" { print $10; exit }')
+          if [ -z "$KEY_ID" ]; then
+            echo "ERROR: Failed to extract GPG key fingerprint after import." >&2
+            exit 1
+          fi
+          EXPECTED_FPR=$(node -e "console.log(JSON.parse(require('fs').readFileSync('toolchain.lock.json','utf8')).gpgFingerprint || '')")
+          if [ -n "$EXPECTED_FPR" ] && [ "$KEY_ID" != "$EXPECTED_FPR" ]; then
+            echo "ERROR: Imported GPG key fingerprint (${KEY_ID}) does not match toolchain.lock.json (${EXPECTED_FPR})." >&2
+            exit 1
+          fi
+          echo "key_id=${KEY_ID}" >> "$GITHUB_OUTPUT"
+          echo "GPG signing enabled with verified key ${KEY_ID}"
+
+      - name: Sign RPMs & generate signed APT/RPM/Arch repos, AUR PKGBUILD & Pages site
+        env:
+          GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+          GPG_KEY_ID: ${{ steps.gpg.outputs.key_id }}
+          TAG: ${{ needs.resolve.outputs.release_tag }}
+          VERSION: ${{ needs.resolve.outputs.version }}
+          PKG_RELEASE: ${{ inputs.pkg_release || '1' }}
+          REUSE_EXISTING: ${{ inputs.reuse_existing_packages || false }}
+        run: |
+          set -euo pipefail
+          extra_args=()
+          if [ "$REUSE_EXISTING" = "true" ]; then
+            extra_args+=(--skip-rpm-sign)
+          fi
+          node scripts/generate-repos.mjs \
+            --assets-dir release-assets \
+            --pages-dir pages-site \
+            --repo "${GITHUB_REPOSITORY}" \
+            --tag "$TAG" \
+            --version "$VERSION" \
+            --release "$PKG_RELEASE" \
+            --gpg-key-id "$GPG_KEY_ID" \
+            "${extra_args[@]}"
+
+      - name: Attest build provenance (SLSA) for all packages & SBOMs
+        if: ${{ !inputs.reuse_existing_packages }}
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            release-assets/*.deb
+            release-assets/*.rpm
+            release-assets/*.pkg.tar.zst
+            release-assets/*.tar.gz
+            release-assets/*.AppImage
+            release-assets/*.flatpak
+            release-assets/*.spdx.json
+
+      - name: Publish immutable GitHub Release (or update metadata-only when reusing)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.resolve.outputs.release_tag }}
+          VERSION: ${{ needs.resolve.outputs.version }}
+          PKG_RELEASE: ${{ inputs.pkg_release || '1' }}
+          UPSTREAM_REF: ${{ needs.resolve.outputs.upstream_ref }}
+          UPSTREAM_SHA: ${{ needs.resolve.outputs.upstream_rev }}
+          IS_PRERELEASE: ${{ needs.resolve.outputs.is_prerelease }}
+          GPG_KEY_ID: ${{ steps.gpg.outputs.key_id }}
+          REUSE_EXISTING: ${{ inputs.reuse_existing_packages || false }}
+        run: |
+          set -euo pipefail
+          UPSTREAM_NOTES=$(gh api "repos/${UPSTREAM_REPO}/releases/tags/${UPSTREAM_REF}" --jq '.body // ""' 2>/dev/null || true)
+          OWNER="${GITHUB_REPOSITORY%%/*}"
+          REPO_NAME="${GITHUB_REPOSITORY#*/}"
+          PAGES_URL="https://${OWNER}.github.io/${REPO_NAME}"
+
+          cat > release-notes.md <<EOF
+          Unofficial Linux desktop builds from [\`${UPSTREAM_REPO}@${UPSTREAM_REF}\`](https://github.com/${UPSTREAM_REPO}/tree/${UPSTREAM_SHA}) (commit \`${UPSTREAM_SHA:0:12}\`, downstream revision \`r${PKG_RELEASE}\`).
+
+          ### Package Formats (\`x64\` & \`arm64\`)
+          - **Debian / Ubuntu**: \`.deb\` + GPG-signed APT repository (\`${PAGES_URL}/dsh-linux.sources\`)
+          - **Fedora / RHEL / openSUSE**: GPG-signed \`.rpm\` + DNF repository (\`${PAGES_URL}/dsh-linux.repo\`)
+          - **Arch Linux**: GPG-signed \`.pkg.tar.zst\` + Pacman repository & [AUR \`PKGBUILD\`](${PAGES_URL}/aur/PKGBUILD)
+          - **Flatpak**: \`.flatpak\` single-file bundle (\`com.deepseek.harness\`)
+          - **AppImage**: \`.AppImage\` universal executable
+          - **Portable**: \`.tar.gz\` deterministic archive
+          - **SBOM**: \`*.spdx.json\` (SPDX Software Bill of Materials)
+
+          ### Verification
+          - **GPG Public Key**: \`${PAGES_URL}/gpg.asc\` (fingerprint \`${GPG_KEY_ID}\`)
+          - **Signed Checksums**: \`gpg --verify SHA256SUMS.txt.asc SHA256SUMS.txt && sha256sum -c SHA256SUMS.txt\`
+          - **Build Provenance (SLSA)**: \`gh attestation verify <file> -R ${GITHUB_REPOSITORY}\`
+          EOF
+
+          if [ -n "$UPSTREAM_NOTES" ]; then
+            {
+              echo ""
+              echo "---"
+              echo ""
+              echo "### Upstream Release Notes (\`${UPSTREAM_REF}\`)"
+              echo ""
+              printf '%s\n' "$UPSTREAM_NOTES"
+            } >> release-notes.md
+          fi
+
+          if [ "$REUSE_EXISTING" = "true" ]; then
+            # Metadata-only refresh: never clobber immutable binary packages
+            shopt -s nullglob
+            meta_files=(
+              release-assets/Packages
+              release-assets/Packages.gz
+              release-assets/Release
+              release-assets/Release.gpg
+              release-assets/InRelease
+              release-assets/SHA256SUMS.txt
+              release-assets/SHA256SUMS.txt.asc
+              release-assets/gpg.asc
+              release-assets/dsh-linux.gpg
+              release-assets/dsh-linux-*.db
+              release-assets/dsh-linux-*.db.sig
+              release-assets/dsh-linux-*.db.tar.gz
+              release-assets/dsh-linux-*.db.tar.gz.sig
+              release-assets/dsh-linux-*.files
+              release-assets/dsh-linux-*.files.tar.gz
+              release-assets/*.pkg.tar.zst.sig
+            )
+            gh release upload "$TAG" "${meta_files[@]}" -R "${GITHUB_REPOSITORY}" --clobber
+            edit_args=(release edit "$TAG" -R "${GITHUB_REPOSITORY}" --notes-file release-notes.md)
+            if [ "$IS_PRERELEASE" = "true" ]; then
+              edit_args+=(--prerelease)
+            else
+              edit_args+=(--prerelease=false --latest)
+            fi
+            gh "${edit_args[@]}"
+          else
+            if gh release view "$TAG" -R "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+              echo "ERROR: Release ${TAG} already exists; refusing to overwrite immutable release." >&2
+              exit 1
+            fi
+            TITLE="DeepSeek Harness Linux v${VERSION}"
+            if [ "$PKG_RELEASE" != "1" ]; then
+              TITLE="${TITLE} (r${PKG_RELEASE})"
+            fi
+            args=(release create "$TAG" release-assets/*
+              -R "${GITHUB_REPOSITORY}"
+              --title "$TITLE"
+              --notes-file release-notes.md)
+            if [ "$IS_PRERELEASE" = "true" ]; then
+              args+=(--prerelease)
+            else
+              args+=(--latest)
+            fi
+            gh "${args[@]}"
+          fi
+
+      - name: Upload GitHub Pages artifact (RPM repo, APT sources, GPG key, AUR PKGBUILD)
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: pages-site
+
+      - name: Clean up temporary build artifacts
+        if: ${{ !inputs.reuse_existing_packages }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for id in $(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/artifacts" \
+            --jq '.artifacts[] | select(.name | startswith("linux-packages-")) | .id'); do
+            echo "Deleting temporary build artifact ${id}..."
+            gh api -X DELETE "repos/${GITHUB_REPOSITORY}/actions/artifacts/${id}"
+          done
+
+  deploy-pages:
+    name: Deploy Distro Repo Metadata (GitHub Pages)
+    needs: [resolve, release]
+    if: ${{ !cancelled() && inputs.publish_release && needs.release.result == 'success' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+
+  verify-repos:
+    name: Verify Live GPG-Signed APT, DNF & Pacman Repositories
+    needs: [resolve, release, deploy-pages]
+    if: ${{ !cancelled() && inputs.publish_release && needs.deploy-pages.result == 'success' && needs.resolve.outputs.is_prerelease != 'true' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout packaging repository (for pinned Docker digests & GPG fingerprint)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Verify live GPG-signed APT repository (real install & CLI test)
+        env:
+          APP_VERSION: ${{ needs.resolve.outputs.version }}
+        run: |
+          set -euo pipefail
+          OWNER="${GITHUB_REPOSITORY%%/*}"
+          REPO_NAME="${GITHUB_REPOSITORY#*/}"
+          PAGES_URL="https://${OWNER}.github.io/${REPO_NAME}"
+          curl -fsSL "${PAGES_URL}/gpg.asc" | sudo gpg --dearmor -o /usr/share/keyrings/dsh-linux.gpg
+          curl -fsSL "${PAGES_URL}/dsh-linux.sources" | sudo tee /etc/apt/sources.list.d/dsh-linux.sources >/dev/null
+          grep -Fq "Signed-By: /usr/share/keyrings/dsh-linux.gpg" /etc/apt/sources.list.d/dsh-linux.sources
+          sudo apt-get update
+          sudo apt-get install -y deepseek-harness
+          OUT=$(deepseek-harness-cli --version)
+          echo "[live-apt] CLI output: ${OUT}"
+          grep -Fq "$APP_VERSION" <<<"$OUT"
+          sudo apt-get remove -y deepseek-harness
+
+      - name: Verify live GPG-signed Fedora DNF repository (gpgcheck=1 & repo_gpgcheck=1)
+        env:
+          APP_VERSION: ${{ needs.resolve.outputs.version }}
+        run: |
+          set -euo pipefail
+          OWNER="${GITHUB_REPOSITORY%%/*}"
+          REPO_NAME="${GITHUB_REPOSITORY#*/}"
+          PAGES_URL="https://${OWNER}.github.io/${REPO_NAME}"
+          FEDORA_IMAGE=$(node -e "console.log(JSON.parse(require('fs').readFileSync('toolchain.lock.json','utf8')).dockerImages.fedora)")
+          docker run --rm -e "PAGES_URL=${PAGES_URL}" -e "APP_VERSION=${APP_VERSION}" "$FEDORA_IMAGE" bash -c '
+            set -euo pipefail
+            curl -fsSL "${PAGES_URL}/dsh-linux.repo" -o /etc/yum.repos.d/dsh-linux.repo
+            grep -qx "gpgcheck=1" /etc/yum.repos.d/dsh-linux.repo
+            grep -qx "repo_gpgcheck=1" /etc/yum.repos.d/dsh-linux.repo
+            dnf install -y deepseek-harness
+            OUT=$(deepseek-harness-cli --version)
+            echo "[live-dnf] CLI output: ${OUT}"
+            grep -Fq "$APP_VERSION" <<<"$OUT"
+          '
+
+      - name: Verify live GPG-signed Arch Pacman repository (SigLevel = Required DatabaseRequired)
+        env:
+          APP_VERSION: ${{ needs.resolve.outputs.version }}
+        run: |
+          set -euo pipefail
+          OWNER="${GITHUB_REPOSITORY%%/*}"
+          REPO_NAME="${GITHUB_REPOSITORY#*/}"
+          PAGES_URL="https://${OWNER}.github.io/${REPO_NAME}"
+          ARCH_IMAGE=$(node -e "console.log(JSON.parse(require('fs').readFileSync('toolchain.lock.json','utf8')).dockerImages.archlinux)")
+          GPG_FPR=$(node -e "console.log(JSON.parse(require('fs').readFileSync('toolchain.lock.json','utf8')).gpgFingerprint)")
+          docker run --rm \
+            -e "PAGES_URL=${PAGES_URL}" \
+            -e "APP_VERSION=${APP_VERSION}" \
+            -e "GPG_FPR=${GPG_FPR}" \
+            -e "GH_REPO=${GITHUB_REPOSITORY}" \
+            "$ARCH_IMAGE" bash -c '
+              set -euo pipefail
+              pacman-key --init
+              curl -fsSL "${PAGES_URL}/gpg.asc" -o /tmp/dsh-gpg.asc
+              pacman-key --add /tmp/dsh-gpg.asc
+              pacman-key --lsign-key "$GPG_FPR"
+              printf "\n[dsh-linux-x86_64]\nSigLevel = Required DatabaseRequired\nServer = https://github.com/%s/releases/latest/download\n" "$GH_REPO" >> /etc/pacman.conf
+              pacman -Sy --noconfirm
+              pacman -S --noconfirm dsh-linux-x86_64/deepseek-harness
+              OUT=$(deepseek-harness-cli --version)
+              echo "[live-pacman] CLI output: ${OUT}"
+              grep -Fq "$APP_VERSION" <<<"$OUT"
+            '

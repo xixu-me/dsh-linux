@@ -1,0 +1,99 @@
+name: deepseek-harness
+arch: "${NFPM_ARCH}"
+platform: linux
+version: "${NFPM_VERSION}"
+version_schema: semver
+release: "${NFPM_RELEASE}"
+section: devel
+priority: optional
+maintainer: "dsh-linux maintainers <https://github.com/xixu-me/dsh-linux>"
+description: |
+  DeepSeek Harness Desktop (Unofficial Linux Build)
+  Electron desktop shell for a bundled DeepSeek Harness (dsh) runtime and external plugins.
+vendor: "DeepSeek Harness Linux Packaging"
+homepage: "https://github.com/deepseek-ai/deepseek-harness"
+license: MIT
+
+contents:
+  - src: "${UNPACKED_DIR}/"
+    dst: /opt/deepseek-harness
+    type: tree
+
+  - src: /opt/deepseek-harness/deepseek-harness
+    dst: /usr/bin/deepseek-harness
+    type: symlink
+
+  - src: /opt/deepseek-harness/resources/runtime/cli/bin/dsh
+    dst: /usr/bin/deepseek-harness-cli
+    type: symlink
+
+  - src: "${PACKAGING_DIR}/deepseek-harness.desktop"
+    dst: /usr/share/applications/deepseek-harness.desktop
+    file_info:
+      mode: 0644
+
+  - src: "${ICON_PNG}"
+    dst: /usr/share/icons/hicolor/512x512/apps/deepseek-harness.png
+    file_info:
+      mode: 0644
+
+  - src: "${ICON_SVG}"
+    dst: /usr/share/icons/hicolor/scalable/apps/deepseek-harness.svg
+    file_info:
+      mode: 0644
+
+scripts:
+  postinstall: "${PACKAGING_DIR}/postinstall.sh"
+  postremove: "${PACKAGING_DIR}/postremove.sh"
+
+rpm:
+  group: Development/Tools
+  compression: zstd
+
+overrides:
+  deb:
+    depends:
+      - libgtk-3-0 | libgtk-3-0t64
+      - libnotify4
+      - libnss3
+      - libxss1
+      - libxtst6
+      - xdg-utils
+      - libatspi2.0-0 | libatspi2.0-0t64
+      - libuuid1
+      - libsecret-1-0
+      - libasound2 | libasound2t64
+      - libgbm1
+    recommends:
+      - zenity | kdialog
+  rpm:
+    depends:
+      - gtk3
+      - libnotify
+      - nss
+      - libXScrnSaver
+      - libXtst
+      - xdg-utils
+      - at-spi2-core
+      - libuuid
+      - libsecret
+      - alsa-lib
+      - mesa-libgbm
+    recommends:
+      - zenity
+  archlinux:
+    depends:
+      - gtk3
+      - libnotify
+      - nss
+      - libxss
+      - libxtst
+      - xdg-utils
+      - at-spi2-core
+      - util-linux-libs
+      - libsecret
+      - alsa-lib
+      - mesa
+    recommends:
+      - zenity
+      - kdialog

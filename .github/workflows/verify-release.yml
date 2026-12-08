@@ -1,0 +1,174 @@
+name: Verify Published Release Packages
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Release tag to verify (default: latest)'
+        type: string
+        default: 'latest'
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  resolve:
+    name: Resolve release tag
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.resolve.outputs.tag }}
+      version: ${{ steps.resolve.outputs.version }}
+    steps:
+      - name: Resolve tag and semver version
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          if [ "$INPUT_TAG" = "latest" ]; then
+            TAG=$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq '.tag_name')
+          else
+            TAG="$INPUT_TAG"
+          fi
+          # Strip leading dsh-v and optional downstream revision suffix (-rN)
+          VERSION="${TAG#dsh-v}"
+          VERSION=$(sed -E 's/-r[0-9]+$//' <<<"$VERSION")
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "Verifying release ${TAG} (version ${VERSION})"
+
+  verify-packages:
+    name: Real Install Test (${{ matrix.arch }})
+    needs: resolve
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - name: Checkout packaging repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install verification tools
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends zstd rpm flatpak xvfb xauth gnupg
+
+      - name: Download & verify checksums + SLSA attestations for ${{ matrix.arch }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.resolve.outputs.tag }}
+          TARGET_ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          mkdir -p downloaded
+          gh release download "$TAG" \
+            -R "${GITHUB_REPOSITORY}" \
+            -D downloaded \
+            --pattern "*-linux-${TARGET_ARCH}.*" \
+            --pattern "SHA256SUMS.txt" \
+            --pattern "SHA256SUMS.txt.asc" \
+            --pattern "gpg.asc"
+          gpg --batch --import downloaded/gpg.asc
+          gpg --batch --verify downloaded/SHA256SUMS.txt.asc downloaded/SHA256SUMS.txt
+          (cd downloaded && grep -- "-linux-${TARGET_ARCH}\." SHA256SUMS.txt | sha256sum -c -)
+          for f in downloaded/*.deb downloaded/*.rpm downloaded/*.pkg.tar.zst downloaded/*.tar.gz downloaded/*.AppImage downloaded/*.flatpak; do
+            gh attestation verify "$f" -R "${GITHUB_REPOSITORY}"
+          done
+
+      - name: Run real install, multi-distro, Xvfb GUI & CLI tests for all 6 formats
+        env:
+          TARGET_ARCH: ${{ matrix.arch }}
+          APP_VERSION: ${{ needs.resolve.outputs.version }}
+        run: bash scripts/verify-packages.sh downloaded "$TARGET_ARCH" "$APP_VERSION"
+
+  verify-live-repos:
+    name: Real Live Signed Repo Install (APT, DNF, Pacman)
+    needs: resolve
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    timeout-minutes: 30
+    steps:
+      - name: Checkout packaging repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Verify live GPG-signed APT repo install
+        env:
+          APP_VERSION: ${{ needs.resolve.outputs.version }}
+        run: |
+          set -euo pipefail
+          OWNER="${GITHUB_REPOSITORY%%/*}"
+          REPO_NAME="${GITHUB_REPOSITORY#*/}"
+          PAGES_URL="https://${OWNER}.github.io/${REPO_NAME}"
+          curl -fsSL "${PAGES_URL}/gpg.asc" | sudo gpg --dearmor -o /usr/share/keyrings/dsh-linux.gpg
+          curl -fsSL "${PAGES_URL}/dsh-linux.sources" | sudo tee /etc/apt/sources.list.d/dsh-linux.sources >/dev/null
+          sudo apt-get update
+          sudo apt-get install -y deepseek-harness
+          OUT=$(deepseek-harness-cli --version)
+          echo "[live-apt] CLI output: ${OUT}"
+          grep -Fq "$APP_VERSION" <<<"$OUT"
+          sudo apt-get remove -y deepseek-harness
+
+      - name: Verify live GPG-signed Fedora DNF repo install
+        env:
+          APP_VERSION: ${{ needs.resolve.outputs.version }}
+        run: |
+          set -euo pipefail
+          OWNER="${GITHUB_REPOSITORY%%/*}"
+          REPO_NAME="${GITHUB_REPOSITORY#*/}"
+          PAGES_URL="https://${OWNER}.github.io/${REPO_NAME}"
+          FEDORA_IMAGE=$(node -e "console.log(JSON.parse(require('fs').readFileSync('toolchain.lock.json','utf8')).dockerImages.fedora)")
+          docker run --rm -e "PAGES_URL=${PAGES_URL}" -e "APP_VERSION=${APP_VERSION}" "$FEDORA_IMAGE" bash -c '
+            set -euo pipefail
+            curl -fsSL "${PAGES_URL}/dsh-linux.repo" -o /etc/yum.repos.d/dsh-linux.repo
+            dnf install -y deepseek-harness
+            OUT=$(deepseek-harness-cli --version)
+            echo "[live-dnf] CLI output: ${OUT}"
+            grep -Fq "$APP_VERSION" <<<"$OUT"
+          '
+
+      - name: Verify live GPG-signed Arch Pacman repo install
+        env:
+          APP_VERSION: ${{ needs.resolve.outputs.version }}
+        run: |
+          set -euo pipefail
+          OWNER="${GITHUB_REPOSITORY%%/*}"
+          REPO_NAME="${GITHUB_REPOSITORY#*/}"
+          PAGES_URL="https://${OWNER}.github.io/${REPO_NAME}"
+          ARCH_IMAGE=$(node -e "console.log(JSON.parse(require('fs').readFileSync('toolchain.lock.json','utf8')).dockerImages.archlinux)")
+          GPG_FPR=$(node -e "console.log(JSON.parse(require('fs').readFileSync('toolchain.lock.json','utf8')).gpgFingerprint)")
+          docker run --rm \
+            -e "PAGES_URL=${PAGES_URL}" \
+            -e "APP_VERSION=${APP_VERSION}" \
+            -e "GPG_FPR=${GPG_FPR}" \
+            -e "GH_REPO=${GITHUB_REPOSITORY}" \
+            "$ARCH_IMAGE" bash -c '
+              set -euo pipefail
+              pacman-key --init
+              curl -fsSL "${PAGES_URL}/gpg.asc" -o /tmp/dsh-gpg.asc
+              pacman-key --add /tmp/dsh-gpg.asc
+              pacman-key --lsign-key "$GPG_FPR"
+              printf "\n[dsh-linux-x86_64]\nSigLevel = Required DatabaseRequired\nServer = https://github.com/%s/releases/latest/download\n" "$GH_REPO" >> /etc/pacman.conf
+              pacman -Sy --noconfirm
+              pacman -S --noconfirm dsh-linux-x86_64/deepseek-harness
+              OUT=$(deepseek-harness-cli --version)
+              echo "[live-pacman] CLI output: ${OUT}"
+              grep -Fq "$APP_VERSION" <<<"$OUT"
+            '

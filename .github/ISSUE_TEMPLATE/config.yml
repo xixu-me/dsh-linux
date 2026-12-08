@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Upstream DeepSeek Harness Issues
+    url: https://github.com/deepseek-ai/deepseek-harness/issues
+    about: Report core DeepSeek Harness bugs or feature requests upstream.
+  - name: Security Vulnerability (Private Report)
+    url: https://github.com/xixu-me/dsh-linux/security/advisories/new
+    about: Privately report packaging, workflow, or signing security issues.

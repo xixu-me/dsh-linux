@@ -1,0 +1,80 @@
+{
+  "schemaVersion": 1,
+  "node": "24.22.3",
+  "gpgFingerprint": "7D16218BBADD2069DC81ABE81FA9C9A45A239368",
+  "tools": {
+    "nfpm": {
+      "version": "2.49.0",
+      "archive": "tar.gz",
+      "binary": "nfpm",
+      "targets": {
+        "x64": {
+          "url": "https://github.com/goreleaser/nfpm/releases/download/v2.49.0/nfpm_2.49.0_Linux_x86_64.tar.gz",
+          "sha256": "2afaa5ffb5e3493402e31e7c67a5a1fb42133e3f66fc315ca0051934125561c7"
+        },
+        "arm64": {
+          "url": "https://github.com/goreleaser/nfpm/releases/download/v2.49.0/nfpm_2.49.0_Linux_arm64.tar.gz",
+          "sha256": "d4eee71839e92c68cbd3b101640bad32d2856fc551acae0635be9118e48c9d9c"
+        }
+      }
+    },
+    "appimagetool": {
+      "version": "1.9.1",
+      "archive": "raw",
+      "binary": "appimagetool",
+      "targets": {
+        "x64": {
+          "url": "https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage",
+          "sha256": "ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0"
+        },
+        "arm64": {
+          "url": "https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-aarch64.AppImage",
+          "sha256": "f0837e7448a0c1e4e650a93bb3e85802546e60654ef287576f46c71c126a9158"
+        }
+      }
+    },
+    "syft": {
+      "version": "1.57.2",
+      "archive": "tar.gz",
+      "binary": "syft",
+      "targets": {
+        "x64": {
+          "url": "https://github.com/anchore/syft/releases/download/v1.57.2/syft_1.57.2_linux_amd64.tar.gz",
+          "sha256": "ad92bd3ec1b94a3df01d4d0aec199afa9c42b72e86da436ff5f837914d32706b"
+        },
+        "arm64": {
+          "url": "https://github.com/anchore/syft/releases/download/v1.57.2/syft_1.57.2_linux_arm64.tar.gz",
+          "sha256": "8efe605309c98798e1ee0cffdcf8c05ca26819b4cd44c0b03650f1e963e9bdb6"
+        }
+      }
+    },
+    "actionlint": {
+      "version": "1.7.12",
+      "archive": "tar.gz",
+      "binary": "actionlint",
+      "targets": {
+        "x64": {
+          "url": "https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz",
+          "sha256": "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
+        }
+      }
+    },
+    "zizmor": {
+      "version": "1.33.1",
+      "archive": "tar.gz",
+      "binary": "zizmor",
+      "targets": {
+        "x64": {
+          "url": "https://github.com/zizmorcore/zizmor/releases/download/v1.33.1/zizmor-x86_64-unknown-linux-gnu.tar.gz",
+          "sha256": "3e6a301c7a820a2501915f5a9de8c0486da82bdec7965f068477538a98743d43"
+        }
+      }
+    }
+  },
+  "dockerImages": {
+    "fedora": "fedora@sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c",
+    "archlinux": "archlinux@sha256:7ce4d7b3fadf988721f261c0905557907eaa30f6edc3ada279b0515cdfe567bc",
+    "ubuntu2204": "ubuntu@sha256:b000e69a50ff940390233025e7a337fb8469b509e2334fa4d018ac30f3e18cdb",
+    "debian12": "debian@sha256:1d04200c2ece1d4d75a2a6f8e11ebce7d86a2ae28b34bb2c9cbb3ee9f4953e75"
+  }
+}

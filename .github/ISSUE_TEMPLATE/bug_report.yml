@@ -1,0 +1,45 @@
+name: Bug Report
+description: Report a Linux packaging, installation, or repository issue in dsh-linux
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please note that core DeepSeek Harness application bugs should be reported upstream at `deepseek-ai/deepseek-harness`.
+  - type: dropdown
+    id: format
+    attributes:
+      label: Package Format / Channel
+      options:
+        - .deb / APT repository
+        - .rpm / DNF repository
+        - .pkg.tar.zst / Pacman repository
+        - AUR PKGBUILD
+        - .flatpak
+        - .AppImage
+        - .tar.gz
+        - CI / Build pipeline
+    validations:
+      required: true
+  - type: input
+    id: distro
+    attributes:
+      label: Linux Distribution & Architecture
+      placeholder: "e.g., Ubuntu 24.04 x86_64, Fedora 43 aarch64, Arch Linux x86_64"
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Release Version / Tag
+      placeholder: "e.g., dsh-v0.2.3-alpha.4-r2"
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: Steps to Reproduce & Actual Output
+      placeholder: "Include exact commands and error logs..."
+    validations:
+      required: true

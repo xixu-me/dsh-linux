@@ -1,0 +1,12 @@
+#!/bin/sh
+set -e
+HERE="$(dirname "$(readlink -f "$0")")"
+export PATH="${HERE}/usr/lib/deepseek-harness/resources/runtime/cli/bin:${PATH}"
+
+if [ "${1:-}" = "--cli" ]; then
+  shift
+  exec "${HERE}/usr/lib/deepseek-harness/resources/runtime/cli/bin/dsh" "$@"
+fi
+
+# AppImages cannot rely on setuid chrome-sandbox inside a FUSE mount.
+exec "${HERE}/usr/lib/deepseek-harness/deepseek-harness" --no-sandbox "$@"

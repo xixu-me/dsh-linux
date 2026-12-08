@@ -1,0 +1,69 @@
+name: Check Upstream Releases
+
+on:
+  schedule:
+    # Check upstream every 6 hours
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  UPSTREAM_REPO: deepseek-ai/deepseek-harness
+
+jobs:
+  check:
+    name: Detect new upstream release
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      should_build: ${{ steps.check.outputs.should_build }}
+      upstream_tag: ${{ steps.check.outputs.upstream_tag }}
+    steps:
+      - name: Compare latest upstream dsh-v* release against local releases
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          LATEST_TAG=$(gh api "repos/${UPSTREAM_REPO}/releases?per_page=20" \
+            --jq '[.[] | select(.draft == false and (.tag_name | startswith("dsh-v")))][0].tag_name')
+
+          if [ -z "$LATEST_TAG" ] || [ "$LATEST_TAG" = "null" ]; then
+            echo "No upstream dsh-v* release found."
+            echo "should_build=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          echo "Latest upstream tag: ${LATEST_TAG}"
+          MATCHING_TAG=$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" | \
+            jq -r --arg tag "$LATEST_TAG" \
+              '[.[] | select(.tag_name == $tag or (.tag_name | startswith($tag + "-r")))][0].tag_name // ""')
+          if [ -n "$MATCHING_TAG" ]; then
+            echo "Release ${MATCHING_TAG} already published in ${GITHUB_REPOSITORY} for upstream ${LATEST_TAG}; skipping."
+            echo "should_build=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "New upstream release detected: ${LATEST_TAG}"
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+            echo "upstream_tag=${LATEST_TAG}" >> "$GITHUB_OUTPUT"
+          fi
+
+  build-and-release:
+    needs: check
+    if: ${{ needs.check.outputs.should_build == 'true' }}
+    uses: ./.github/workflows/build-and-release.yml
+    with:
+      upstream_ref: ${{ needs.check.outputs.upstream_tag }}
+      publish_release: true
+      pkg_release: '1'
+    secrets:
+      GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+      GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+    permissions:
+      actions: write
+      contents: write
+      id-token: write
+      attestations: write
+      pages: write

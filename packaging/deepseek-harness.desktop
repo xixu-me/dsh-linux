@@ -1,0 +1,12 @@
+[Desktop Entry]
+Name=DeepSeek Harness
+Comment=Desktop shell for DeepSeek Harness workspaces and plugins
+GenericName=AI Workspace
+Exec=/opt/deepseek-harness/deepseek-harness %U
+Icon=deepseek-harness
+Type=Application
+StartupNotify=true
+StartupWMClass=DeepSeek Harness
+Categories=Development;Utility;
+MimeType=x-scheme-handler/dsh;
+Keywords=DeepSeek;Harness;AI;Agent;Workspace;

@@ -1,0 +1,75 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  NODE_VERSION: '24.22.3'
+
+jobs:
+  lint-and-test:
+    name: Lint, Security Audit & Unit Tests
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Install shellcheck & appstream validator
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends shellcheck appstream
+
+      - name: Install SHA-256 verified workflow linters (actionlint, zizmor)
+        run: |
+          set -euo pipefail
+          TOOL_BIN="${RUNNER_TEMP}/dsh-ci-tools/bin"
+          node scripts/fetch-tool.mjs actionlint x64 "$TOOL_BIN"
+          node scripts/fetch-tool.mjs zizmor x64 "$TOOL_BIN"
+          echo "$TOOL_BIN" >> "$GITHUB_PATH"
+
+      - name: Check JS syntax & run unit tests (node:test)
+        run: |
+          set -euo pipefail
+          for f in scripts/*.mjs tests/*.test.mjs; do
+            node --check "$f"
+          done
+          node --test tests/*.test.mjs
+
+      - name: Lint shell scripts with ShellCheck
+        run: |
+          set -euo pipefail
+          shellcheck \
+            scripts/verify-packages.sh \
+            packaging/postinstall.sh \
+            packaging/postremove.sh \
+            packaging/appimage/AppRun \
+            packaging/flatpak/deepseek-harness-flatpak.sh
+
+      - name: Validate GitHub Actions workflows with actionlint
+        run: actionlint
+
+      - name: Audit GitHub Actions security with zizmor
+        run: zizmor --no-online-audits --persona regular --min-severity medium .github/workflows
+
+      - name: Validate AppStream metainfo XML
+        run: |
+          set -euo pipefail
+          # shellcheck disable=SC2016
+          sed -e 's/\${APP_VERSION}/0.2.3-alpha.4/g' -e 's/\${RELEASE_DATE}/2026-12-08/g' \
+            packaging/flatpak/com.deepseek.harness.metainfo.xml > /tmp/com.deepseek.harness.metainfo.xml
+          appstreamcli validate --no-net /tmp/com.deepseek.harness.metainfo.xml
