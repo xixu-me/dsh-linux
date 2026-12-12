@@ -1,7 +1,13 @@
 #!/usr/bin/env node
 /**
  * Apply minimal, idempotent Linux packaging patches to an upstream
- * deepseek-ai/deepseek-harness checkout.
+ * deepseek-ai/deepseek-harness (v0.3.0+) checkout.
+ *
+ * Upstream v0.3.0 added native linux-x64 support; these patches extend it to:
+ *   1. linux-arm64 target support (packaging, smoke tests, landlock-run ASAR unpack, TS types)
+ *   2. Official client branding (`build:official`, `release:pack --family dsh`, clean `dirty: false`)
+ *   3. `dir` target in electron-builder (downstream packages .deb/.rpm/.pkg.tar.zst/.tar.gz/.AppImage/.flatpak)
+ *   4. Linux in-app update checking against GitHub Releases (`xixu-me/dsh-linux`)
  *
  * Usage: node scripts/apply-linux-patches.mjs <upstream-repo-dir>
  */
@@ -50,198 +56,162 @@ function patchFile(relativePath, edits) {
   }
 }
 
-// 1. apps/desktop/scripts/desktop-build-paths.mjs
+// 1. apps/desktop/scripts/desktop-build-paths.mjs — add linux-arm64 target and unpacked path
 patchFile('apps/desktop/scripts/desktop-build-paths.mjs', [
   {
-    name: 'SUPPORTED_TARGETS add linux targets',
-    target: `const SUPPORTED_TARGETS = new Set(['mac-arm64', 'mac-x64', 'win-x64'])`,
+    name: 'SUPPORTED_TARGETS add linux-arm64',
+    target: `const SUPPORTED_TARGETS = new Set(['mac-arm64', 'mac-x64', 'win-x64', 'linux-x64'])`,
     replacement: `const SUPPORTED_TARGETS = new Set(['mac-arm64', 'mac-x64', 'win-x64', 'linux-x64', 'linux-arm64'])`,
   },
   {
-    name: 'desktopTargetPlatform add linux targets',
-    target: `    'win-x64': { platform: 'win32', arch: 'x64' },\n  })`,
+    name: 'desktopTargetPlatform add linux-arm64',
+    target: `    'linux-x64': { platform: 'linux', arch: 'x64' },`,
     replacement:
-      `    'win-x64': { platform: 'win32', arch: 'x64' },\n` +
       `    'linux-x64': { platform: 'linux', arch: 'x64' },\n` +
-      `    'linux-arm64': { platform: 'linux', arch: 'arm64' },\n  })`,
+      `    'linux-arm64': { platform: 'linux', arch: 'arm64' },`,
+  },
+  {
+    name: 'unpackedDesktopPaths handle linux-arm64-unpacked',
+    target:
+      `  if (target === 'win-x64' || target === 'linux-x64') {\n` +
+      `    const windows = target === 'win-x64'\n` +
+      `    const root = join(artifacts, windows ? 'win-unpacked' : 'linux-unpacked')`,
+    replacement:
+      `  if (target === 'win-x64' || target === 'linux-x64' || target === 'linux-arm64') {\n` +
+      `    const windows = target === 'win-x64'\n` +
+      `    const root = join(artifacts, windows ? 'win-unpacked' : target === 'linux-arm64' ? 'linux-arm64-unpacked' : 'linux-unpacked')`,
   },
 ])
 
-// 2. apps/desktop/scripts/desktop-build-paths.d.mts
+// 2. apps/desktop/scripts/desktop-build-paths.d.mts — add linux-arm64 to TS types
 patchFile('apps/desktop/scripts/desktop-build-paths.d.mts', [
   {
-    name: 'desktopTargetPlatform platform union',
-    target: `readonly platform: 'darwin' | 'win32'`,
-    replacement: `readonly platform: 'darwin' | 'win32' | 'linux'`,
+    name: 'DesktopBuildTarget add linux-arm64',
+    target: `export type DesktopBuildTarget = DesktopAutoUpdateTarget | 'linux-x64'`,
+    replacement: `export type DesktopBuildTarget = DesktopAutoUpdateTarget | 'linux-x64' | 'linux-arm64'`,
+  },
+  {
+    name: 'desktopTargetPlatform platform & arch types add linux-arm64',
+    target:
+      `  readonly platform: T extends 'linux-x64' ? 'linux' : T extends 'win-x64' ? 'win32' : 'darwin'\n` +
+      `  readonly arch: T extends 'mac-arm64' ? 'arm64' : 'x64'`,
+    replacement:
+      `  readonly platform: T extends 'linux-x64' | 'linux-arm64' ? 'linux' : T extends 'win-x64' ? 'win32' : 'darwin'\n` +
+      `  readonly arch: T extends 'mac-arm64' | 'linux-arm64' ? 'arm64' : 'x64'`,
   },
 ])
 
-// 2b. Widen DesktopAutoUpdateTarget & publisher schemas for TypeScript compilation
+// 3. apps/desktop-publisher/src/* — widen DesktopAutoUpdateTarget & exhaustive target maps for tsc
 patchFile('apps/desktop-publisher/src/desktop-auto-update-environment.d.mts', [
   {
-    name: 'DesktopAutoUpdateTarget add linux targets',
-    target: `export type DesktopAutoUpdateTarget = 'mac-arm64' | 'mac-x64' | 'win-x64'`,
+    name: 'DesktopAutoUpdateTarget add linux-arm64',
+    target: `export type DesktopAutoUpdateTarget = 'mac-arm64' | 'mac-x64' | 'win-x64' | 'linux-x64'`,
     replacement: `export type DesktopAutoUpdateTarget = 'mac-arm64' | 'mac-x64' | 'win-x64' | 'linux-x64' | 'linux-arm64'`,
+  },
+])
+
+patchFile('apps/desktop-publisher/src/desktop-auto-update-environment.mjs', [
+  {
+    name: 'runtime target validation add linux-arm64',
+    target: `if (target !== 'linux-x64' && !UPDATE_TARGETS.has(target))`,
+    replacement: `if (target !== 'linux-x64' && target !== 'linux-arm64' && !UPDATE_TARGETS.has(target))`,
+    replaceAll: true,
   },
 ])
 
 patchFile('apps/desktop-publisher/src/desktop-publish-targets.ts', [
   {
-    name: 'desktopPackageWorkflows add linux targets',
-    target: `  'win-x64': '.github/workflows/windows-package.yml',\n} as const`,
+    name: 'desktopPackageWorkflows add linux-arm64',
+    target: `  'linux-x64': '.github/workflows/linux-package.yml',`,
     replacement:
-      `  'win-x64': '.github/workflows/windows-package.yml',\n` +
-      `  'linux-x64': '.github/workflows/build-and-release.yml',\n` +
-      `  'linux-arm64': '.github/workflows/build-and-release.yml',\n` +
-      `} as const`,
+      `  'linux-x64': '.github/workflows/linux-package.yml',\n` +
+      `  'linux-arm64': '.github/workflows/linux-package.yml',`,
   },
   {
-    name: 'targetSchema add linux targets',
-    target: `const targetSchema = z.enum(['mac-arm64', 'mac-x64', 'win-x64'])`,
-    replacement: `const targetSchema = z.enum(['mac-arm64', 'mac-x64', 'win-x64', 'linux-x64', 'linux-arm64'])`,
+    name: 'desktopPublishTargetSchema add linux-arm64',
+    target: `export const desktopPublishTargetSchema = z.enum(['mac-arm64', 'mac-x64', 'win-x64', 'linux-x64'])`,
+    replacement: `export const desktopPublishTargetSchema = z.enum(['mac-arm64', 'mac-x64', 'win-x64', 'linux-x64', 'linux-arm64'])`,
   },
-])
-
-patchFile('apps/desktop-publisher/src/desktop-release-store.ts', [
   {
-    name: 'sourceSchema target enum add linux targets',
-    target: `  target: z.enum(['mac-arm64', 'mac-x64', 'win-x64']),`,
-    replacement: `  target: z.enum(['mac-arm64', 'mac-x64', 'win-x64', 'linux-x64', 'linux-arm64']),`,
+    name: 'desktopUpdatePayloadFilename handle linux-arm64',
+    target: `  if (target === 'linux-x64') return \`deepseek-harness-\${version}-linux-x86_64.AppImage\``,
+    replacement:
+      `  if (target === 'linux-x64') return \`deepseek-harness-\${version}-linux-x86_64.AppImage\`\n` +
+      `  if (target === 'linux-arm64') return \`deepseek-harness-\${version}-linux-arm64.AppImage\``,
+  },
+  {
+    name: 'desktopReleaseQualification handle linux-arm64',
+    target: `  if (target === 'linux-x64') return 'appimage'`,
+    replacement: `  if (target === 'linux-x64' || target === 'linux-arm64') return 'appimage'`,
   },
 ])
 
 patchFile('apps/desktop-publisher/src/desktop-publish-route.ts', [
   {
-    name: 'route target enum add linux targets',
-    target: `target: z.enum(['mac-arm64', 'mac-x64', 'win-x64'])`,
-    replacement: `target: z.enum(['mac-arm64', 'mac-x64', 'win-x64', 'linux-x64', 'linux-arm64'])`,
-  },
-  {
-    name: 'route target type union add linux targets',
-    target: `readonly target: 'mac-arm64' | 'mac-x64' | 'win-x64'`,
-    replacement: `readonly target: 'mac-arm64' | 'mac-x64' | 'win-x64' | 'linux-x64' | 'linux-arm64'`,
+    name: 'DesktopPublishRoute target add linux-arm64',
+    target: `  readonly target: 'mac-arm64' | 'mac-x64' | 'win-x64' | 'linux-x64'`,
+    replacement: `  readonly target: 'mac-arm64' | 'mac-x64' | 'win-x64' | 'linux-x64' | 'linux-arm64'`,
   },
 ])
 
+patchFile('apps/desktop-publisher/src/desktop-rollout.ts', [
+  {
+    name: 'prepareDesktopRollout platform map add linux-arm64',
+    target: `const platform = ({ 'mac-arm64': 'darwin', 'mac-x64': 'darwin', 'win-x64': 'win32', 'linux-x64': 'linux' } as const)[source.target]`,
+    replacement: `const platform = ({ 'mac-arm64': 'darwin', 'mac-x64': 'darwin', 'win-x64': 'win32', 'linux-x64': 'linux', 'linux-arm64': 'linux' } as const)[source.target]`,
+  },
+])
+
+// 4. apps/desktop/scripts/desktop-upload-plan.ts & desktop-publication-summary.ts
 patchFile('apps/desktop/scripts/desktop-upload-plan.ts', [
   {
-    name: 'TARGETS add linux targets',
-    target: `  'win-x64': { platform: 'win32', arch: 'x64', os: 'win' },\n} as const satisfies Record<DesktopPackageTargetName,`,
+    name: 'TARGETS add linux-arm64',
+    target: `  'linux-x64': { platform: 'linux', arch: 'x64' },`,
     replacement:
-      `  'win-x64': { platform: 'win32', arch: 'x64', os: 'win' },\n` +
-      `  'linux-x64': { platform: 'linux', arch: 'x64', os: 'linux' },\n` +
-      `  'linux-arm64': { platform: 'linux', arch: 'arm64', os: 'linux' },\n` +
-      `} as const satisfies Record<DesktopPackageTargetName,`,
+      `  'linux-x64': { platform: 'linux', arch: 'x64' },\n` +
+      `  'linux-arm64': { platform: 'linux', arch: 'arm64' },`,
   },
 ])
 
-// 3. apps/desktop/scripts/package-target.ts
+patchFile('apps/desktop/scripts/desktop-publication-summary.ts', [
+  {
+    name: 'installerExtension add linux-arm64',
+    target: `const installerExtension = { 'mac-arm64': '.dmg', 'mac-x64': '.dmg', 'win-x64': '.exe', 'linux-x64': '.AppImage' }[target]`,
+    replacement: `const installerExtension = { 'mac-arm64': '.dmg', 'mac-x64': '.dmg', 'win-x64': '.exe', 'linux-x64': '.AppImage', 'linux-arm64': '.AppImage' }[target]`,
+  },
+])
+
+// 5. apps/desktop/scripts/package-target.ts — linux-arm64 + official client branding & clean metadata
 patchFile('apps/desktop/scripts/package-target.ts', [
   {
-    name: 'DesktopPackageTargetName add linux',
-    target: `export type DesktopPackageTargetName = 'mac-arm64' | 'mac-x64' | 'win-x64'`,
-    replacement: `export type DesktopPackageTargetName = 'mac-arm64' | 'mac-x64' | 'win-x64' | 'linux-x64' | 'linux-arm64'`,
-  },
-  {
-    name: 'DesktopPackageTarget platform & builderPlatform',
-    target:
-      `  readonly platform: 'darwin' | 'win32'\n` +
-      `  readonly arch: 'arm64' | 'x64'\n` +
-      `  readonly builderPlatform: '--mac' | '--win'`,
+    name: 'TARGETS add linux-arm64',
+    target: `  'linux-x64': { name: 'linux-x64', platform: 'linux', arch: 'x64', builderPlatform: '--linux', builderArch: '--x64' },`,
     replacement:
-      `  readonly platform: 'darwin' | 'win32' | 'linux'\n` +
-      `  readonly arch: 'arm64' | 'x64'\n` +
-      `  readonly builderPlatform: '--mac' | '--win' | '--linux'`,
+      `  'linux-x64': { name: 'linux-x64', platform: 'linux', arch: 'x64', builderPlatform: '--linux', builderArch: '--x64' },\n` +
+      `  'linux-arm64': { name: 'linux-arm64', platform: 'linux', arch: 'arm64', builderPlatform: '--linux', builderArch: '--arm64' },`,
   },
   {
-    name: 'TARGETS add linux-x64 and linux-arm64',
+    name: 'resolveDesktopPackageTarget allow matching Linux host arch',
     target:
-      `  'win-x64': {\n` +
-      `    name: 'win-x64',\n` +
-      `    platform: 'win32',\n` +
-      `    arch: 'x64',\n` +
-      `    builderPlatform: '--win',\n` +
-      `    builderArch: '--x64',\n` +
-      `  },\n}`,
-    replacement:
-      `  'win-x64': {\n` +
-      `    name: 'win-x64',\n` +
-      `    platform: 'win32',\n` +
-      `    arch: 'x64',\n` +
-      `    builderPlatform: '--win',\n` +
-      `    builderArch: '--x64',\n` +
-      `  },\n` +
-      `  'linux-x64': {\n` +
-      `    name: 'linux-x64',\n` +
-      `    platform: 'linux',\n` +
-      `    arch: 'x64',\n` +
-      `    builderPlatform: '--linux',\n` +
-      `    builderArch: '--x64',\n` +
-      `  },\n` +
-      `  'linux-arm64': {\n` +
-      `    name: 'linux-arm64',\n` +
-      `    platform: 'linux',\n` +
-      `    arch: 'arm64',\n` +
-      `    builderPlatform: '--linux',\n` +
-      `    builderArch: '--arm64',\n` +
-      `  },\n}`,
-  },
-  {
-    name: 'resolveDesktopPackageTarget linux host check',
-    target:
-      `  if (name === 'mac-x64' && hostArch !== 'arm64' && hostArch !== 'x64') {\n` +
-      `    throw new Error('desktop package: mac-x64 requires an Intel Mac or Apple Silicon with Rosetta')\n` +
+      `  if (target.platform === 'linux' && (hostPlatform !== 'linux' || hostArch !== 'x64')) {\n` +
+      `    throw new Error('desktop package: linux-x64 requires a Linux x64 build host')\n` +
       `  }`,
     replacement:
-      `  if (name === 'mac-x64' && hostArch !== 'arm64' && hostArch !== 'x64') {\n` +
-      `    throw new Error('desktop package: mac-x64 requires an Intel Mac or Apple Silicon with Rosetta')\n` +
-      `  }\n` +
       `  if (target.platform === 'linux' && (hostPlatform !== 'linux' || hostArch !== target.arch)) {\n` +
       `    throw new Error(\`desktop package: \${name} requires a Linux \${target.arch} build host\`)\n` +
       `  }`,
   },
   {
-    name: 'parseDesktopPackageInvocation reject skip-notarization on linux',
-    target: `if (values['skip-notarization'] && (name === 'win-x64' || values.unsigned || values['prepare-only'])) {`,
-    replacement: `if (values['skip-notarization'] && (name === 'win-x64' || name.startsWith('linux-') || values.unsigned || values['prepare-only'])) {`,
-  },
-  {
-    name: 'main() local unsigned environment for linux',
-    target: `const environment = target.platform === 'darwin' && invocation.unsigned`,
-    replacement: `const environment = (target.platform === 'darwin' || target.platform === 'linux') && invocation.unsigned`,
-  },
-  {
-    name: 'main() linux packaging step label',
-    target:
-      `    } else {\n` +
-      `      await packagingStep(run.directory, 'windows-package', () => packageTarget(invocation, environment, run), secrets)\n` +
-      `    }`,
-    replacement:
-      `    } else if (target.platform === 'linux') {\n` +
-      `      await packagingStep(run.directory, 'linux-package', () => packageTarget(invocation, environment, run), secrets)\n` +
-      `    } else {\n` +
-      `      await packagingStep(run.directory, 'windows-package', () => packageTarget(invocation, environment, run), secrets)\n` +
-      `    }`,
-  },
-  {
-    name: 'packageTarget() only resolve releaseRecordPath when signed release record is used',
-    target:
-      `  const releaseRecordPath = join(buildPaths.artifacts, desktopBuildRecordFilename(target.name))\n` +
-      `  if (!invocation.prepareOnly && !invocation.unsigned && !invocation.skipNotarization) {\n` +
-      `    rmSync(releaseRecordPath, { force: true })\n` +
-      `    rmSync(\`\${releaseRecordPath}.tmp\`, { force: true })\n` +
-      `  }`,
-    replacement:
-      `  if (!invocation.prepareOnly && !invocation.unsigned && !invocation.skipNotarization) {\n` +
-      `    const releaseRecordPath = join(buildPaths.artifacts, desktopBuildRecordFilename(target.name))\n` +
-      `    rmSync(releaseRecordPath, { force: true })\n` +
-      `    rmSync(\`\${releaseRecordPath}.tmp\`, { force: true })\n` +
-      `  }`,
+    name: 'resolveRequestedBuildVersion handle all Linux targets',
+    target: `  if (invocation.target.name === 'linux-x64') throw new Error('desktop package: Linux local builds require an explicit build version for version overrides')`,
+    replacement: `  if (invocation.target.platform === 'linux') throw new Error('desktop package: Linux local builds require an explicit build version for version overrides')`,
   },
   {
     name: 'main() mark Linux packaged build commit clean despite downstream packaging patches',
     target: `  const packaged = readDesktopBuildCommit(REPOSITORY_ROOT)`,
-    replacement: `  const rawPackaged = readDesktopBuildCommit(REPOSITORY_ROOT)\n  const packaged = target.platform === 'linux' ? { ...rawPackaged, dirty: false } : rawPackaged`,
+    replacement:
+      `  const rawPackaged = readDesktopBuildCommit(REPOSITORY_ROOT)\n` +
+      `  const packaged = target.platform === 'linux' ? { ...rawPackaged, dirty: false } : rawPackaged`,
   },
   {
     name: 'packageTarget() use build:official client profile for Linux builds',
@@ -261,161 +231,25 @@ patchFile('apps/desktop/scripts/package-target.ts', [
   },
 ])
 
-// 4. apps/desktop/scripts/desktop-package-environment.mjs & .d.mts
-patchFile('apps/desktop/scripts/desktop-package-environment.mjs', [
-  {
-    name: 'validateDesktopPackageEnvironment allow unsigned linux without policy',
-    target: `if (target.platform !== 'darwin' || !options.unsigned) resolveDesktopPolicyEnvironment(environment)`,
-    replacement: `if ((target.platform !== 'darwin' && target.platform !== 'linux') || !options.unsigned) resolveDesktopPolicyEnvironment(environment)`,
-  },
-])
-
-patchFile('apps/desktop/scripts/desktop-package-environment.d.mts', [
-  {
-    name: 'platform union add linux',
-    target: `platform: 'win32' | 'darwin'`,
-    replacement: `platform: 'win32' | 'darwin' | 'linux'`,
-    replaceAll: true,
-  },
-])
-
-// 5. apps/desktop/scripts/electron-builder-config.mjs
+// 6. apps/desktop/scripts/electron-builder-config.mjs — unpack landlock-run for all Linux arches & dir target
 patchFile('apps/desktop/scripts/electron-builder-config.mjs', [
   {
-    name: 'skip mandatory update policy for unsigned linux builds',
-    target: `const policy = packagesMacOS && unsigned ? undefined : resolveDesktopPolicyEnvironment(env)`,
-    replacement: `const policy = (packagesMacOS || resolvedPlatform === 'linux') && unsigned ? undefined : resolveDesktopPolicyEnvironment(env)`,
+    name: 'unpack Linux landlock-run binary for all Linux architectures',
+    target: `'**/@deepseek-ai/node-addon-system-linux-x64/bin/landlock-run'`,
+    replacement: `'**/@deepseek-ai/node-addon-system-linux-*/bin/landlock-run'`,
   },
   {
-    name: 'unpack Linux landlock-run binary from ASAR',
-    target: `'**/node_modules/@deepseek-ai/dsh-cua-windows/native/bin/**/*']`,
-    replacement:
-      `'**/node_modules/@deepseek-ai/dsh-cua-windows/native/bin/**/*',\n` +
-      `    '**/node_modules/@deepseek-ai/node-addon-system-linux-*/bin/landlock-run']`,
-  },
-  {
-    name: 'linux electron-builder executableName, icon, and dir target',
+    name: 'linux electron-builder dir target',
     target:
-      `    linux: {\n` +
       `      category: 'Development',\n` +
-      `      target: ['AppImage'],\n` +
-      `    },`,
+      `      target: ['AppImage'],`,
     replacement:
-      `    linux: {\n` +
       `      category: 'Development',\n` +
-      `      executableName: 'deepseek-harness',\n` +
-      `      icon: fileURLToPath(new URL('../resources/icon.png', import.meta.url)),\n` +
-      `      target: ['dir'],\n` +
-      `    },`,
+      `      target: ['dir'],`,
   },
 ])
 
-// 6. apps/desktop/scripts/prepare-runtime.ts
-patchFile('apps/desktop/scripts/prepare-runtime.ts', [
-  {
-    name: 'Linux electron executable path in prepareElectron',
-    target: `const executable = join(BUILD_PATHS.electron, platform === 'win32' ? 'electron.exe' : 'Electron.app/Contents/MacOS/Electron')`,
-    replacement: `const executable = join(BUILD_PATHS.electron, platform === 'win32' ? 'electron.exe' : platform === 'linux' ? 'electron' : 'Electron.app/Contents/MacOS/Electron')`,
-  },
-])
-
-// 7. apps/desktop/scripts/prepare-dsh.ts
-patchFile('apps/desktop/scripts/prepare-dsh.ts', [
-  {
-    name: 'Linux electron executable path in prepare-dsh',
-    target: `const NODE = join(BUILD_PATHS.electron, process.platform === 'win32' ? 'electron.exe' : 'Electron.app/Contents/MacOS/Electron')`,
-    replacement: `const NODE = join(BUILD_PATHS.electron, process.platform === 'win32' ? 'electron.exe' : process.platform === 'linux' ? 'electron' : 'Electron.app/Contents/MacOS/Electron')`,
-  },
-])
-
-// 8. apps/desktop/scripts/prepare-cli.ts
-patchFile('apps/desktop/scripts/prepare-cli.ts', [
-  {
-    name: 'prepareDesktopCli allow linux platform',
-    target: `export function prepareDesktopCli(destination: string, platform: 'darwin' | 'win32'): void {`,
-    replacement: `export function prepareDesktopCli(destination: string, platform: 'darwin' | 'win32' | 'linux'): void {`,
-  },
-  {
-    name: 'prepareDesktopCli chmod on linux too',
-    target: `if (platform === 'darwin') chmodSync(command, 0o755)`,
-    replacement: `if (platform !== 'win32') chmodSync(command, 0o755)`,
-  },
-])
-
-// 9. apps/desktop/cli/dsh
-patchFile('apps/desktop/cli/dsh', [
-  {
-    name: 'dsh CLI launcher support Linux electron binary path',
-    target: `ELECTRON_RUN_AS_NODE=1 exec "$resources/../MacOS/DeepSeek Harness" --expose-internals "$resources/app.asar/dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js" "$@"`,
-    replacement:
-      `if [ "$(uname -s)" = "Darwin" ]; then\n` +
-      `  electron="$resources/../MacOS/DeepSeek Harness"\n` +
-      `else\n` +
-      `  electron="$resources/../deepseek-harness"\n` +
-      `fi\n` +
-      `ELECTRON_RUN_AS_NODE=1 exec "$electron" --expose-internals "$resources/app.asar/dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js" "$@"`,
-  },
-])
-
-// 10. apps/desktop/scripts/native-package-builds.mjs
-patchFile('apps/desktop/scripts/native-package-builds.mjs', [
-  {
-    name: 'matchingArchitecture support ELF64 on Linux',
-    target:
-      `  if (target.platform === 'win32' && bytes.length >= 64 && bytes.readUInt16LE(0) === 0x5a4d) {\n` +
-      `    const offset = bytes.readUInt32LE(0x3c)\n` +
-      `    return offset <= bytes.length - 6 && bytes.readUInt32LE(offset) === 0x4550\n` +
-      `      && bytes.readUInt16LE(offset + 4) === (target.arch === 'arm64' ? 0xaa64 : 0x8664)\n` +
-      `  }`,
-    replacement:
-      `  if (target.platform === 'win32' && bytes.length >= 64 && bytes.readUInt16LE(0) === 0x5a4d) {\n` +
-      `    const offset = bytes.readUInt32LE(0x3c)\n` +
-      `    return offset <= bytes.length - 6 && bytes.readUInt32LE(offset) === 0x4550\n` +
-      `      && bytes.readUInt16LE(offset + 4) === (target.arch === 'arm64' ? 0xaa64 : 0x8664)\n` +
-      `  }\n` +
-      `  if (target.platform === 'linux' && bytes.length >= 20 && bytes.readUInt32BE(0) === 0x7f454c46\n` +
-      `    && bytes[4] === 2 && bytes[5] === 1) {\n` +
-      `    return bytes.readUInt16LE(18) === (target.arch === 'arm64' ? 0xb7 : 0x3e)\n` +
-      `  }`,
-  },
-])
-
-// 11. apps/desktop/scripts/desktop-toolchain-preflight.ts
-patchFile('apps/desktop/scripts/desktop-toolchain-preflight.ts', [
-  {
-    name: 'probeDesktopToolchain & requireDesktopToolchain allow linux',
-    target: `platform: 'darwin' | 'win32',`,
-    replacement: `platform: 'darwin' | 'win32' | 'linux',`,
-    replaceAll: true,
-  },
-])
-
-// 12. apps/desktop/scripts/smoke-packaged-runtime.ts
-patchFile('apps/desktop/scripts/smoke-packaged-runtime.ts', [
-  {
-    name: 'smoke-packaged-runtime handle linux unpacked directory and executable',
-    target:
-      `const windows = target === 'win-x64'\n` +
-      `const artifacts = desktopArtifactOutput(paths, { unsigned: values.unsigned, skipNotarization: values['skip-notarization'] }).directory\n` +
-      `const application = windows ? join(artifacts, 'win-unpacked')\n` +
-      `  : join(artifacts, target === 'mac-arm64' ? 'mac-arm64' : 'mac', 'DeepSeek Harness.app', 'Contents')\n` +
-      `const resources = join(application, windows ? 'resources' : 'Resources')\n` +
-      `const executable = windows ? join(application, 'DeepSeek Harness.exe') : join(application, 'MacOS', 'DeepSeek Harness')`,
-    replacement:
-      `const windows = target === 'win-x64'\n` +
-      `const linux = target.startsWith('linux-')\n` +
-      `const artifacts = desktopArtifactOutput(paths, { unsigned: values.unsigned, skipNotarization: values['skip-notarization'] }).directory\n` +
-      `const application = windows ? join(artifacts, 'win-unpacked')\n` +
-      `  : linux ? join(artifacts, target === 'linux-arm64' ? 'linux-arm64-unpacked' : 'linux-unpacked')\n` +
-      `  : join(artifacts, target === 'mac-arm64' ? 'mac-arm64' : 'mac', 'DeepSeek Harness.app', 'Contents')\n` +
-      `const resources = join(application, windows || linux ? 'resources' : 'Resources')\n` +
-      `const executable = windows ? join(application, 'DeepSeek Harness.exe')\n` +
-      `  : linux ? join(application, 'deepseek-harness')\n` +
-      `  : join(application, 'MacOS', 'DeepSeek Harness')`,
-  },
-])
-
-// 13. apps/desktop/src/update-coordinator.ts — check GitHub Releases on Linux instead of failing on missing app-update.yml
+// 7. apps/desktop/src/update-coordinator.ts — check GitHub Releases on Linux instead of failing on missing app-update.yml
 patchFile('apps/desktop/src/update-coordinator.ts', [
   {
     name: 'update-coordinator import net from electron for proxy-aware GitHub Releases checks',
@@ -463,7 +297,7 @@ patchFile('apps/desktop/src/update-coordinator.ts', [
   },
 ])
 
-// 14. apps/desktop/src/main.ts — open GitHub Releases page / package-manager instructions instead of electron-updater download on Linux
+// 8. apps/desktop/src/main.ts — open GitHub Releases page / package-manager instructions instead of electron-updater download on Linux
 patchFile('apps/desktop/src/main.ts', [
   {
     name: 'main.ts handle available Linux updates via package manager / GitHub Releases page',
