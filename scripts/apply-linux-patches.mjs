@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Apply minimal, idempotent Linux packaging patches to an upstream
- * deepseek-ai/deepseek-harness (v0.3.0+) checkout.
+ * deepseek-ai/deepseek-harness (v0.4.0+) checkout.
  *
  * Upstream v0.3.0 added native linux-x64 support; these patches extend it to:
  *   1. linux-arm64 target support (packaging, smoke tests, landlock-run ASAR unpack, TS types)
@@ -59,27 +59,16 @@ function patchFile(relativePath, edits) {
 // 1. apps/desktop/scripts/desktop-build-paths.mjs — add linux-arm64 target and unpacked path
 patchFile('apps/desktop/scripts/desktop-build-paths.mjs', [
   {
-    name: 'SUPPORTED_TARGETS add linux-arm64',
-    target: `const SUPPORTED_TARGETS = new Set(['mac-arm64', 'mac-x64', 'win-x64', 'linux-x64'])`,
-    replacement: `const SUPPORTED_TARGETS = new Set(['mac-arm64', 'mac-x64', 'win-x64', 'linux-x64', 'linux-arm64'])`,
-  },
-  {
-    name: 'desktopTargetPlatform add linux-arm64',
-    target: `    'linux-x64': { platform: 'linux', arch: 'x64' },`,
+    name: 'TARGETS add linux-arm64',
+    target: `  'linux-x64': { platform: 'linux', arch: 'x64' },`,
     replacement:
-      `    'linux-x64': { platform: 'linux', arch: 'x64' },\n` +
-      `    'linux-arm64': { platform: 'linux', arch: 'arm64' },`,
+      `  'linux-x64': { platform: 'linux', arch: 'x64' },\n` +
+      `  'linux-arm64': { platform: 'linux', arch: 'arm64' },`,
   },
   {
     name: 'unpackedDesktopPaths handle linux-arm64-unpacked',
-    target:
-      `  if (target === 'win-x64' || target === 'linux-x64') {\n` +
-      `    const windows = target === 'win-x64'\n` +
-      `    const root = join(artifacts, windows ? 'win-unpacked' : 'linux-unpacked')`,
-    replacement:
-      `  if (target === 'win-x64' || target === 'linux-x64' || target === 'linux-arm64') {\n` +
-      `    const windows = target === 'win-x64'\n` +
-      `    const root = join(artifacts, windows ? 'win-unpacked' : target === 'linux-arm64' ? 'linux-arm64-unpacked' : 'linux-unpacked')`,
+    target: `    'win-x64': 'win-unpacked', 'win-arm64': 'win-arm64-unpacked', 'linux-x64': 'linux-unpacked',`,
+    replacement: `    'win-x64': 'win-unpacked', 'win-arm64': 'win-arm64-unpacked', 'linux-x64': 'linux-unpacked', 'linux-arm64': 'linux-arm64-unpacked',`,
   },
 ])
 
@@ -91,13 +80,9 @@ patchFile('apps/desktop/scripts/desktop-build-paths.d.mts', [
     replacement: `export type DesktopBuildTarget = DesktopAutoUpdateTarget | 'linux-x64' | 'linux-arm64'`,
   },
   {
-    name: 'desktopTargetPlatform platform & arch types add linux-arm64',
-    target:
-      `  readonly platform: T extends 'linux-x64' ? 'linux' : T extends 'win-x64' ? 'win32' : 'darwin'\n` +
-      `  readonly arch: T extends 'mac-arm64' ? 'arm64' : 'x64'`,
-    replacement:
-      `  readonly platform: T extends 'linux-x64' | 'linux-arm64' ? 'linux' : T extends 'win-x64' ? 'win32' : 'darwin'\n` +
-      `  readonly arch: T extends 'mac-arm64' | 'linux-arm64' ? 'arm64' : 'x64'`,
+    name: 'desktopTargetPlatform platform type add linux-arm64',
+    target: `  readonly platform: T extends 'linux-x64' ? 'linux' : T extends 'win-x64' | 'win-arm64' ? 'win32' : 'darwin'`,
+    replacement: `  readonly platform: T extends 'linux-x64' | 'linux-arm64' ? 'linux' : T extends 'win-x64' | 'win-arm64' ? 'win32' : 'darwin'`,
   },
 ])
 
@@ -105,17 +90,23 @@ patchFile('apps/desktop/scripts/desktop-build-paths.d.mts', [
 patchFile('apps/desktop-publisher/src/desktop-auto-update-environment.d.mts', [
   {
     name: 'DesktopAutoUpdateTarget add linux-arm64',
-    target: `export type DesktopAutoUpdateTarget = 'mac-arm64' | 'mac-x64' | 'win-x64' | 'linux-x64'`,
-    replacement: `export type DesktopAutoUpdateTarget = 'mac-arm64' | 'mac-x64' | 'win-x64' | 'linux-x64' | 'linux-arm64'`,
+    target: `export type DesktopAutoUpdateTarget = 'mac-arm64' | 'mac-x64' | 'win-x64' | 'win-arm64' | 'linux-x64'`,
+    replacement: `export type DesktopAutoUpdateTarget = 'mac-arm64' | 'mac-x64' | 'win-x64' | 'win-arm64' | 'linux-x64' | 'linux-arm64'`,
   },
 ])
 
 patchFile('apps/desktop-publisher/src/desktop-auto-update-environment.mjs', [
   {
-    name: 'runtime target validation add linux-arm64',
-    target: `if (target !== 'linux-x64' && !UPDATE_TARGETS.has(target))`,
-    replacement: `if (target !== 'linux-x64' && target !== 'linux-arm64' && !UPDATE_TARGETS.has(target))`,
-    replaceAll: true,
+    name: 'UPDATE_TARGETS add linux-arm64',
+    target: `const UPDATE_TARGETS = new Set(['mac-arm64', 'mac-x64', 'win-x64', 'win-arm64', 'linux-x64'])`,
+    replacement: `const UPDATE_TARGETS = new Set(['mac-arm64', 'mac-x64', 'win-x64', 'win-arm64', 'linux-x64', 'linux-arm64'])`,
+  },
+  {
+    name: 'desktopLatestInstallerFilename handle linux-arm64',
+    target: `  if (target === 'linux-x64') return 'dsh-latest-linux-x64.AppImage'`,
+    replacement:
+      `  if (target === 'linux-x64') return 'dsh-latest-linux-x64.AppImage'\n` +
+      `  if (target === 'linux-arm64') return 'dsh-latest-linux-arm64.AppImage'`,
   },
 ])
 
@@ -129,8 +120,8 @@ patchFile('apps/desktop-publisher/src/desktop-publish-targets.ts', [
   },
   {
     name: 'desktopPublishTargetSchema add linux-arm64',
-    target: `export const desktopPublishTargetSchema = z.enum(['mac-arm64', 'mac-x64', 'win-x64', 'linux-x64'])`,
-    replacement: `export const desktopPublishTargetSchema = z.enum(['mac-arm64', 'mac-x64', 'win-x64', 'linux-x64', 'linux-arm64'])`,
+    target: `export const desktopPublishTargetSchema = z.enum(['mac-arm64', 'mac-x64', 'win-x64', 'win-arm64', 'linux-x64'])`,
+    replacement: `export const desktopPublishTargetSchema = z.enum(['mac-arm64', 'mac-x64', 'win-x64', 'win-arm64', 'linux-x64', 'linux-arm64'])`,
   },
   {
     name: 'desktopUpdatePayloadFilename handle linux-arm64',
@@ -146,38 +137,30 @@ patchFile('apps/desktop-publisher/src/desktop-publish-targets.ts', [
   },
 ])
 
-patchFile('apps/desktop-publisher/src/desktop-publish-route.ts', [
-  {
-    name: 'DesktopPublishRoute target add linux-arm64',
-    target: `  readonly target: 'mac-arm64' | 'mac-x64' | 'win-x64' | 'linux-x64'`,
-    replacement: `  readonly target: 'mac-arm64' | 'mac-x64' | 'win-x64' | 'linux-x64' | 'linux-arm64'`,
-  },
-])
-
 patchFile('apps/desktop-publisher/src/desktop-rollout.ts', [
   {
     name: 'prepareDesktopRollout platform map add linux-arm64',
-    target: `const platform = ({ 'mac-arm64': 'darwin', 'mac-x64': 'darwin', 'win-x64': 'win32', 'linux-x64': 'linux' } as const)[source.target]`,
-    replacement: `const platform = ({ 'mac-arm64': 'darwin', 'mac-x64': 'darwin', 'win-x64': 'win32', 'linux-x64': 'linux', 'linux-arm64': 'linux' } as const)[source.target]`,
+    target: `const platform = ({ 'mac-arm64': 'darwin', 'mac-x64': 'darwin', 'win-x64': 'win32', 'win-arm64': 'win32', 'linux-x64': 'linux' } as const)[source.target]`,
+    replacement: `const platform = ({ 'mac-arm64': 'darwin', 'mac-x64': 'darwin', 'win-x64': 'win32', 'win-arm64': 'win32', 'linux-x64': 'linux', 'linux-arm64': 'linux' } as const)[source.target]`,
   },
 ])
 
-// 4. apps/desktop/scripts/desktop-upload-plan.ts & desktop-publication-summary.ts
-patchFile('apps/desktop/scripts/desktop-upload-plan.ts', [
+patchFile('apps/desktop-publisher/src/desktop-website-installer.ts', [
   {
-    name: 'TARGETS add linux-arm64',
-    target: `  'linux-x64': { platform: 'linux', arch: 'x64' },`,
+    name: 'prepareWebsiteInstaller contentType add linux-arm64',
+    target: `    'linux-x64': 'application/octet-stream',`,
     replacement:
-      `  'linux-x64': { platform: 'linux', arch: 'x64' },\n` +
-      `  'linux-arm64': { platform: 'linux', arch: 'arm64' },`,
+      `    'linux-x64': 'application/octet-stream',\n` +
+      `    'linux-arm64': 'application/octet-stream',`,
   },
 ])
 
+// 4. apps/desktop/scripts/desktop-publication-summary.ts
 patchFile('apps/desktop/scripts/desktop-publication-summary.ts', [
   {
     name: 'installerExtension add linux-arm64',
-    target: `const installerExtension = { 'mac-arm64': '.dmg', 'mac-x64': '.dmg', 'win-x64': '.exe', 'linux-x64': '.AppImage' }[target]`,
-    replacement: `const installerExtension = { 'mac-arm64': '.dmg', 'mac-x64': '.dmg', 'win-x64': '.exe', 'linux-x64': '.AppImage', 'linux-arm64': '.AppImage' }[target]`,
+    target: `const installerExtension = { 'mac-arm64': '.dmg', 'mac-x64': '.dmg', 'win-x64': '.exe', 'win-arm64': '.exe', 'linux-x64': '.AppImage' }[target]`,
+    replacement: `const installerExtension = { 'mac-arm64': '.dmg', 'mac-x64': '.dmg', 'win-x64': '.exe', 'win-arm64': '.exe', 'linux-x64': '.AppImage', 'linux-arm64': '.AppImage' }[target]`,
   },
 ])
 
