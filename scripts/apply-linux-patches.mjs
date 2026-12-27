@@ -198,8 +198,12 @@ patchFile('apps/desktop/scripts/package-target.ts', [
   },
   {
     name: 'packageTarget() use build:official client profile for Linux builds',
-    target: `  await execute(invocation.unsigned ? ['run', 'build', '--profile', 'local'] : ['run', 'build:official'], buildEnv, REPOSITORY_ROOT)`,
-    replacement: `  await execute(invocation.unsigned && target.platform !== 'linux' ? ['run', 'build', '--profile', 'local'] : ['run', 'build:official'], buildEnv, REPOSITORY_ROOT)`,
+    target:
+      `  await execute(invocation.unsigned ? ['run', 'build', '--profile', 'local'] : ['run', 'build:official'],\n` +
+      `    { ...buildEnv, DSH_SKIP_CUA_HELPER_BUILD: '1' }, REPOSITORY_ROOT)`,
+    replacement:
+      `  await execute(invocation.unsigned && target.platform !== 'linux' ? ['run', 'build', '--profile', 'local'] : ['run', 'build:official'],\n` +
+      `    { ...buildEnv, DSH_SKIP_CUA_HELPER_BUILD: '1' }, REPOSITORY_ROOT)`,
   },
   {
     name: 'packageTarget() pack official dsh family tarballs for Linux builds',
