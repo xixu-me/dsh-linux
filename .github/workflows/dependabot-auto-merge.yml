@@ -3,17 +3,12 @@ name: Dependabot Auto Merge
 on:
   check_suite:
     types: [completed]
-  workflow_run:
-    workflows:
-      - "CI"
-      - "CodeQL"
-      - "Dependabot Updates"
-    types:
-      - completed
+  schedule:
+    - cron: '11,41 * * * *'
   workflow_dispatch:
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.workflow_run.head_branch || github.run_id }}
+  group: ${{ github.workflow }}
   cancel-in-progress: false
 
 permissions:
