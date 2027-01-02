@@ -16,7 +16,8 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event.workflow_run.head_branch || github.run_id }}
   cancel-in-progress: false
 
-permissions: {}
+permissions:
+  contents: read
 
 jobs:
   merge:
@@ -27,7 +28,7 @@ jobs:
       contents: write
       pull-requests: write
       checks: read
-      statuses: read
+      "statuses": read
     steps:
       - name: Merge Dependabot PRs when checks pass
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
@@ -165,7 +166,7 @@ jobs:
               if (signalState.failedChecks.length > 0 || signalState.failedStatuses.length > 0) {
                 const failedChecks = signalState.failedChecks.map((run) => run.name + "=" + run.conclusion).join(", ");
                 const failedStatuses = signalState.failedStatuses.map((status) => status.context + "=" + status.state).join(", ");
-                core.info("PR #" + pull_number + " is not green. Checks: " + (failedChecks || "none") + ". Statuses: " + (failedStatuses || "none") + ".");
+                core.info("PR #" + pull_number + " is not green. Checks: " + (failedChecks || "none") + ". Commit statuses = " + (failedStatuses || "none") + ".");
                 continue;
               }
 
